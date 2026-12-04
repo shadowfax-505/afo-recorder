@@ -57,6 +57,11 @@ const ROWS = [
 ];
 
 const ANKLE_ROWS = ANKLE_FEATURES.map(([k, lab, note]) => [lab, note, (s) => ms(s[k], 1), (c) => ms(c[k], 1)]);
+const LAYOUT_HINTS = {
+  shank: 'Shank only: one IMU on the shank just above the outer ankle bone. Stand still for 3 s, then walk. Events come from the shank’s angular velocity (toe-off is the dip before the swing peak, heel strike the dip after it). Stride length needs the walk distance or the person’s own stride; there is no ankle angle without a foot sensor.',
+  'shank-foot': 'Shank + foot: one IMU on the shank just above the outer ankle bone, one on top of the foot (midfoot or shoe laces). Stand still for 3 s, then walk. Events come from the shank’s angular velocity (toe-off is the dip before the swing peak, heel strike the dip after it); stride length comes from the foot, and the ankle angle from the two sensors, 0° = quiet standing.',
+  bilateral: 'Both legs: one IMU on each shank, just above the outer ankle bone. Stand still for 3 s, then walk. Events come from each shank’s angular velocity (toe-off is the dip before the swing peak, heel strike the dip after it).',
+};
 const BILATERAL_ONLY = new Set(['Step time (s)', 'Double support (% of stride)', 'Symmetry index, stance / swing (%)']);
 
 export class GaitPanel {
@@ -73,11 +78,7 @@ export class GaitPanel {
       'div',
       { class: 'gait-head' },
       el('h2', {}, 'Gait analysis'),
-      el(
-        'p',
-        { class: 'hint' },
-        'Shank + foot: one IMU on the shank just above the outer ankle bone, one on top of the foot (midfoot or shoe laces). Stand still for 3 s, then walk. Events come from the shank’s angular velocity (toe-off is the dip before the swing peak, heel strike the dip after it); stride length comes from the foot, and the ankle angle from the two sensors, 0° = quiet standing.',
-      ),
+      (this.hint = el('p', { class: 'hint' })),
     );
 
     const sideSelect = (name) => {
@@ -99,6 +100,7 @@ export class GaitPanel {
     const layout = pick(
       'layout',
       [
+        ['shank', 'One leg: one IMU on the shank'],
         ['shank-foot', 'One leg: shank + foot'],
         ['bilateral', 'Both legs: one IMU on each shank'],
       ],
@@ -123,11 +125,8 @@ export class GaitPanel {
       this.settings.standingAnkleDeg = Number(stand.value) || 0;
       this.changed();
     });
-    this.oneLegFields = [
-      el('label', { class: 'field' }, 'Shank sensor', shankImu),
-      el('label', { class: 'field' }, 'Leg', limbSide),
-      el('label', { class: 'field', title: 'The ankle angle while standing for the calibration, measured with a goniometer (dorsiflexion +). Leave 0 to measure every angle from the standing pose.' }, 'Standing ankle (°)', stand),
-    ];
+    this.ankleField = el('label', { class: 'field', title: 'The ankle angle while standing for the calibration, measured with a goniometer (dorsiflexion +). Leave 0 to measure every angle from the standing pose.' }, 'Standing ankle (°)', stand);
+    this.oneLegFields = [el('label', { class: 'field' }, 'Shank sensor', shankImu), el('label', { class: 'field' }, 'Leg', limbSide)];
     const dist = el('input', { type: 'number', min: '0', step: '0.1', inputMode: 'decimal', placeholder: 'e.g. 10', id: `${opts.idPrefix}-distance` });
     dist.value = this.settings.distanceM || '';
     dist.addEventListener('change', () => {
@@ -150,6 +149,7 @@ export class GaitPanel {
       { class: 'toolbar gait-controls' },
       el('label', { class: 'field' }, 'Sensor layout', layout),
       ...this.oneLegFields,
+      this.ankleField,
       (this.sideA = sideSelect('A')),
       (this.sideB = sideSelect('B')),
       el('label', { class: 'field' }, 'Walk distance (m)', dist),
@@ -420,9 +420,11 @@ ${[0, 25, 50, 75, 100].map((p) => `<text x="${x(p)}" y="${H - 8}" text-anchor="m
   }
 
   showLayout() {
-    const one = this.settings.layout === 'shank-foot';
+    this.hint.textContent = LAYOUT_HINTS[this.settings.layout] || LAYOUT_HINTS.bilateral;
+    const one = this.settings.layout === 'shank-foot' || this.settings.layout === 'shank';
     const show = (e, v) => (e.style.display = v ? '' : 'none');
     for (const f of this.oneLegFields) show(f, one);
+    show(this.ankleField, this.settings.layout === 'shank-foot');
     show(this.sideA, !one);
     show(this.sideB, !one);
   }
@@ -547,8 +549,8 @@ ${[0, 25, 50, 75, 100].map((p) => `<text x="${x(p)}" y="${H - 8}" text-anchor="m
     // parameter table
     const cols = names.map((k) => [label(k), c.perLeg[k]]);
     const head = el('tr', {}, el('th', {}, 'Parameter'), ...cols.map(([l]) => el('th', { class: 'num' }, l)), el('th', { class: 'num' }, names.length > 1 ? 'Both legs' : 'All strides'));
-    const oneLeg = names.some((k) => legs[k].layout === 'shank-foot');
-    const rows = oneLeg ? [...ROWS.filter((r) => !BILATERAL_ONLY.has(r[0])), ...ANKLE_ROWS] : ROWS.filter((r) => !r[0].startsWith('Double support, estimated'));
+    const oneLeg = names.some((k) => legs[k].layout === 'shank-foot' || legs[k].layout === 'shank');
+    const rows = oneLeg ? [...ROWS.filter((r) => !BILATERAL_ONLY.has(r[0])), ...(ankleLeg ? ANKLE_ROWS : [])] : ROWS.filter((r) => !r[0].startsWith('Double support, estimated'));
     const body = rows.map(([lab, note, perLeg, both]) =>
       el(
         'tr',

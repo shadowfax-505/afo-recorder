@@ -126,6 +126,10 @@ try {
     const gp = await gctx.newPage();
     watch(gp);
     await gp.goto(url);
+    // a fresh app defaults to the one-IMU shank layout; the ankle checks below need the foot too
+    assert.equal(await gp.inputValue('#lg-layout'), 'shank');
+    assert.match(await gp.textContent('#live-gait .hint'), /^Shank only/);
+    await gp.selectOption('#lg-layout', 'shank-foot');
     await gp.selectOption('#lg-window', '0'); // since Record was pressed
     await gp.fill('#lg-distance', '10');
     await gp.dispatchEvent('#lg-distance', 'change');

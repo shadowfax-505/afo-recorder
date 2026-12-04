@@ -15,7 +15,7 @@ const LIVE_CAPACITY = 500 * 60;
 const CHUNK_FLUSH_MS = 2000;
 const SERIES = ['--series-1', '--series-2', '--series-3', '--series-4', '--series-5', '--series-6'];
 const GAIT_EVERY_MS = 1000;
-const GAIT_DEFAULTS = { emgSignal: 'env', muscles: { 0: 'Tibialis anterior', 1: 'Gastrocnemius (medial)' }, layout: 'shank-foot', limb: { shank: 'A', side: 'right' }, standingAnkleDeg: 0, sides: { A: 'right', B: 'left' }, distanceM: 0, windowS: 20, person: '', personStrideM: 0, segmenter: 'peaks' };
+const GAIT_DEFAULTS = { emgSignal: 'env', muscles: { 0: 'Tibialis anterior', 1: 'Gastrocnemius (medial)' }, layout: 'shank', limb: { shank: 'A', side: 'right' }, standingAnkleDeg: 0, sides: { A: 'right', B: 'left' }, distanceM: 0, windowS: 20, person: '', personStrideM: 0, segmenter: 'peaks' };
 
 // EMG signal the analysis sees. Boards that rectify RAW themselves (ESP32
 // fw 1.2+, emg_proc 'arv') send an envelope-like signal whatever the panel says.
@@ -59,7 +59,7 @@ function syncSwitches() {
 function gaitArgs(s, scales, emgMask = 0) {
   return {
     emg: { mask: emgMask, adcRefV: scales.adcRefV, signal: emgSignal(s, scales), muscles: s.muscles || {} },
-    switches: s.switches ? { ...s.switches, leg: s.layout === 'shank-foot' ? (s.limb || GAIT_DEFAULTS.limb).side : '' } : null,
+    switches: s.switches ? { ...s.switches, leg: s.layout === 'shank-foot' || s.layout === 'shank' ? (s.limb || GAIT_DEFAULTS.limb).side : '' } : null,
     layout: s.layout || 'bilateral',
     limb: s.limb || GAIT_DEFAULTS.limb,
     sides: s.sides,
@@ -412,7 +412,9 @@ function onInfo(info) {
   });
   const imus = ['A', 'B'].filter((_, k) => info.imu_mask & (1 << k));
   $('t-imu').textContent = imus.length ? imus.join(' + ') : 'none found';
-  const who = (info.who || []).map((w, k) => (info.imu_mask & (1 << k) ? `${'AB'[k]} id 0x${w.toString(16)}` : `${'AB'[k]} missing`));
+  // shank-only layout: the second IMU is not fitted, so do not call it missing
+  const one = (prefs.get('gait', {}).layout || GAIT_DEFAULTS.layout) === 'shank';
+  const who = (info.who || []).map((w, k) => (info.imu_mask & (1 << k) ? `${'AB'[k]} id 0x${w.toString(16)}` : one ? `${'AB'[k]} not used` : `${'AB'[k]} missing`));
   $('t-imu-sub').textContent = who.join(' · ');
   $('t-link').textContent = st.transport ? st.transport.label : '–';
   $('t-link-sub').textContent = `${info.port} · ${info.baud} baud`;

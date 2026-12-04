@@ -201,3 +201,23 @@ test('shank + foot with IMU B on the shank, and with one IMU missing', () => {
   const one = analyzeSource(src, { layout: 'shank-foot', imuMask: 1 });
   assert.match(one.warnings.join(' '), /needs both IMUs/);
 });
+
+test('shank only: one IMU, no foot sensor', () => {
+  const fs = 200;
+  const sim = simulateWalk({ fs, strides: 12, jitter: 0.04, sl: 1.1, seed: 7, limb: 'shank-foot' });
+  // only IMU A (the shank) is fitted; IMU B reads nothing
+  const src = { n: sim.t.length, t: (i) => sim.t[i], v: (k, i) => (k < 12 ? sim.imu[0][(k - 6) % 6][i] : 0) };
+  const r = analyzeSource(src, { layout: 'shank', limb: { shank: 'A', side: 'left' }, imuMask: 1, distanceM: 0 });
+  assert.deepEqual(Object.keys(r.legs), ['left']);
+  const leg = r.legs.left;
+  assert.equal(leg.layout, 'shank');
+  assert.equal(leg.imu, 'A');
+  assert.ok(leg.strides.length >= 9, `strides ${leg.strides.length}`);
+  for (const s of leg.strides) {
+    assert.ok(nearest(sim.truth[0].ic, s.hs) * 1000 < 12, `HS ${s.hs}`);
+    assert.ok(nearest(sim.truth[0].to, s.to) * 1000 < 12, `TO ${s.to}`);
+  }
+  assert.equal(r.warnings.filter((w) => /IMU/.test(w)).length, 0);
+  const none = analyzeSource(src, { layout: 'shank', limb: { shank: 'B', side: 'left' }, imuMask: 1 });
+  assert.match(none.warnings.join(' '), /IMU B, and it is not answering/);
+});

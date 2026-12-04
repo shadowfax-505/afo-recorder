@@ -833,6 +833,8 @@ export function analyzeShankFoot(t, shank, foot, fs, opts = {}) {
 // layout 'bilateral' (default): IMU A and B each on one shank, sides says which.
 // layout 'shank-foot': both IMUs on one leg; limb = {shank: 'A'|'B', side:
 // 'right'|'left'} says which IMU is on the shank (the other is on the foot).
+// layout 'shank': one IMU only, on the shank of one leg; limb.shank says which
+// IMU and limb.side which leg. No ankle angle (that needs the foot sensor).
 export function analyzeSource(src, { t0 = -Infinity, t1 = Infinity, imuMask = 3, sides = { A: 'right', B: 'left' }, layout = 'bilateral', limb = { shank: 'A', side: 'right' }, distanceM = 0, personStrideM = 0, accelRangeG = 8, gyroRangeDps = 0, emg = null, switches = null, opts = {} } = {}) {
   const addEmg = (o, ...rest) => (addEmgChannels(o, ...rest, switches), addSwitches(o, ...rest, switches));
   let i0 = 0;
@@ -862,6 +864,25 @@ export function analyzeSource(src, { t0 = -Infinity, t1 = Infinity, imuMask = 3,
     }
     return resample(traw, chans, fs);
   };
+  if (layout === 'shank') {
+    const k = limb.shank === 'B' ? 1 : 0;
+    if (!(imuMask & (1 << k))) {
+      out.warnings.push(`The shank-only layout reads IMU ${'AB'[k]}, and it is not answering.`);
+      out.combined = combine({}, distanceM, personStrideM);
+      addEmg(out, src, i0, i1, traw, fs, emg);
+      return out;
+    }
+    const r = channelsOf(k);
+    out.t = r.t;
+    const leg = analyzeLeg(r.t, r.channels.slice(0, 3), r.channels.slice(3, 6), fs, { accelRangeG, ...opts });
+    leg.layout = 'shank';
+    leg.imu = 'AB'[k];
+    leg.side = limb.side || 'right';
+    out.legs[leg.side] = leg;
+    out.combined = combine(out.legs, distanceM, personStrideM);
+    addEmg(out, src, i0, i1, traw, fs, emg);
+    return out;
+  }
   if (layout === 'shank-foot') {
     const ks = limb.shank === 'B' ? 1 : 0;
     const kf = 1 - ks;

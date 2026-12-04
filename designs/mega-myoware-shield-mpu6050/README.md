@@ -136,9 +136,15 @@ The **Gait analysis** panel (Live tab and each recording) implements the pipelin
 - Carcreff et al., *What is the best configuration of wearable sensors to measure spatiotemporal gait parameters in children with cerebral palsy?*, Sensors 18 (2018) 394: the "Shanks" event detection (Salarian et al.) and the "Feet" de-drifted double integration (Mariani et al.).
 - Küderle et al., *Gaitmap — an open ecosystem for IMU-based human gait analysis and algorithm benchmarking*, IEEE OJEMB 5 (2024) 163.
 
+### One leg, one IMU on the shank (default from 4 Dec 2026)
+
+The recordings from 4 Dec 2026 use a **single IMU** on the shank, just above the outer ankle bone. Wire it as IMU A (bus 0, GPIO 21/22, AD0 to GND, 0x68); the ESP32 firmware needs no change and simply reports IMU B as absent. In the app pick **Sensor layout → One leg: one IMU on the shank** (the default for a fresh app; a browser that used an earlier layout keeps its choice, so check the menu), then the **Shank sensor** and **Leg**. The IMU tile then shows the second IMU as "not used" rather than missing.
+
+What one shank IMU gives: heel strike and toe-off from the shank's angular velocity (Salarian rules or the HMM), stride, stance and swing times, cadence, the one-leg estimate of double support, and EMG timed by those strides. Stride length and speed come from Eq. 4 (measured walk distance) or the person's own stride; the sensor estimate from the shank is biased (see the table below). There is **no ankle angle** and no foot features: those need the foot sensor of the shank + foot layout. `host/tests/gait.test.mjs` ("shank only") checks this layout on a simulated walk at 200 Hz.
+
 ### One leg, shank + foot (ESP32 standalone, from 10 Nov 2026)
 
-The current setup has both IMUs on **one leg**: IMU A on the shank, IMU B on the foot, read directly by the ESP32 ([`firmware/esp32_standalone_stream`](firmware/esp32_standalone_stream), 250 Hz over Wi-Fi). Pick **Sensor layout → One leg: shank + foot** in the panel (the default). The step-by-step data collection and calibration protocol is in [`docs/shank-foot-protocol.md`](docs/shank-foot-protocol.md).
+The current setup has both IMUs on **one leg**: IMU A on the shank, IMU B on the foot, read directly by the ESP32 ([`firmware/esp32_standalone_stream`](firmware/esp32_standalone_stream), 250 Hz over Wi-Fi). Pick **Sensor layout → One leg: shank + foot** in the panel. The step-by-step data collection and calibration protocol is in [`docs/shank-foot-protocol.md`](docs/shank-foot-protocol.md).
 
 What changes against the both-shanks pipeline below, and why:
 
