@@ -5,7 +5,6 @@ import { DemoTransport } from './demo.js';
 import { SerialTransport, serialSupported } from './serial.js';
 import { WifiTransport, DEFAULT_HOST } from './wifi.js';
 import { analyzeSource, stridesCsv } from './gait.js';
-import { footswitchCsv } from './footswitch.js';
 import { GaitPanel } from './gaitui.js';
 import { CoherencePanel } from './coherenceui.js';
 
@@ -15,7 +14,7 @@ const LIVE_CAPACITY = 500 * 60;
 const CHUNK_FLUSH_MS = 2000;
 const SERIES = ['--series-1', '--series-2', '--series-3', '--series-4', '--series-5', '--series-6'];
 const GAIT_EVERY_MS = 1000;
-const GAIT_DEFAULTS = { emgSignal: 'env', muscles: { 0: 'Tibialis anterior', 1: 'Gastrocnemius (medial)' }, layout: 'shank', limb: { shank: 'A', side: 'right' }, standingAnkleDeg: 0, sides: { A: 'right', B: 'left' }, distanceM: 0, windowS: 20, person: '', personStrideM: 0, segmenter: 'peaks' };
+const GAIT_DEFAULTS = { emgSignal: 'env', muscles: { 0: 'Tibialis anterior', 1: 'Gastrocnemius (medial)' }, layout: 'shank', limb: { shank: 'A', side: 'right' }, standingAnkleDeg: 0, sides: { A: 'right', B: 'left' }, distanceM: 0, windowS: 20, person: '', personStrideM: 0 };
 
 // EMG signal the analysis sees. Boards that rectify RAW themselves (ESP32
 // fw 1.2+, emg_proc 'arv') send an envelope-like signal whatever the panel says.
@@ -32,34 +31,18 @@ function syncEmgProc() {
   if (info.emg_proc !== want) send(`g${want === 'arv' ? 1 : 0}`);
 }
 
-// Footswitch jacks chosen in the live gait panel: make sure they are sampled,
-// and tell boards that know the command (ESP32 fw 1.4+) to leave them
-// unprocessed.
-function switchMask(s) {
-  let m = 0;
-  for (const ch of [s.switches && s.switches.heel, s.switches && s.switches.toe]) if (Number.isInteger(ch) && ch >= 0 && ch < MAX_EMG) m |= 1 << ch;
-  return m;
-}
-function syncSwitches() {
+// The app has no footswitch check. A board (ESP32 fw 1.4) that still has jacks
+// marked as footswitches from an earlier session leaves them unprocessed, so
+// clear the mark.
+function clearFootswitchJacks() {
   const info = st.info;
-  if (!info) return;
-  const want = switchMask(liveGait.settings);
-  const have = prefs.get('emgMask', 1);
-  if (want & ~have) {
-    const m = have | want;
-    prefs.set('emgMask', m);
-    document.querySelectorAll('#emg-mask input').forEach((cb) => (cb.checked = !!(m & (1 << Number(cb.value)))));
-    applyMasks(liveCharts, m, info.imu_mask);
-    send(`e${m}`);
-  }
-  if (Number.isInteger(info.fsw) && info.fsw !== want) send(`f${want}`);
+  if (info && Number.isInteger(info.fsw) && info.fsw !== 0) send('f0');
 }
 
 // Analysis options from the panel settings and the stream's scales.
 function gaitArgs(s, scales, emgMask = 0) {
   return {
     emg: { mask: emgMask, adcRefV: scales.adcRefV, signal: emgSignal(s, scales), muscles: s.muscles || {} },
-    switches: s.switches ? { ...s.switches, leg: s.layout === 'shank-foot' || s.layout === 'shank' ? (s.limb || GAIT_DEFAULTS.limb).side : '' } : null,
     layout: s.layout || 'bilateral',
     limb: s.limb || GAIT_DEFAULTS.limb,
     sides: s.sides,
@@ -67,7 +50,7 @@ function gaitArgs(s, scales, emgMask = 0) {
     personStrideM: s.personStrideM,
     accelRangeG: 32768 / scales.accelLsbPerG,
     gyroRangeDps: 32768 / scales.gyroLsbPerDps,
-    opts: { segmenter: s.segmenter, standingAnkleDeg: s.standingAnkleDeg || 0 },
+    opts: { standingAnkleDeg: s.standingAnkleDeg || 0 },
   };
 }
 
@@ -342,7 +325,6 @@ const liveGait = new GaitPanel($('live-gait'), {
     st.gaitDue = 0;
     if (!st.recorder) {
       syncEmgProc();
-      syncSwitches();
     }
   },
 });
@@ -566,7 +548,7 @@ async function connect(transport) {
   const wantMask = prefs.get('emgMask', 1);
   if (wantMask !== info.emg_mask) send(`e${wantMask}`);
   syncEmgProc();
-  syncSwitches();
+  clearFootswitchJacks();
   syncRaw();
   const wantRate = prefs.get('rate', 0);
   if (wantRate) send(`r${wantRate}`);
@@ -842,10 +824,6 @@ async function openRecording(id) {
   gait.hidden = !meta.imuMask;
   gait.strideCsv.addEventListener('click', () => {
     if (detail && detail.gaitResult) download(`${safeName(detail.meta.name)}.gait.csv`, new Blob([stridesCsv(detail.gaitResult, detail.meta.name)], { type: 'text/csv' }));
-  });
-  gait.fswCsv.addEventListener('click', () => {
-    const v = detail && detail.gaitResult && detail.gaitResult.footswitch;
-    if (v && v.rows && v.rows.length) download(`${safeName(detail.meta.name)}.footswitch.csv`, new Blob([footswitchCsv(v, detail.meta.name)], { type: 'text/csv' }));
   });
   detail.gait = gait;
   const coh = new CoherencePanel($('d-coh'), {

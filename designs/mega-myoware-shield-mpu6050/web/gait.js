@@ -15,17 +15,12 @@
 //     velocity is close to zero at mid-stance.
 //
 // The gaitmap steps the first paper names (UllrichGaitSequenceDetection,
-// HerzerEventDetection) are reproduced in spirit, not byte for byte. The
-// pre-trained stride HMM is ported exactly in hmm.js (gaitmap's published
-// model) and can replace the peak rules as the stride finder with
-// opts.segmenter = 'hmm'; event timing inside each stride stays the same.
+// HerzerEventDetection) are reproduced in spirit, not byte for byte.
 //
 // Everything here is plain functions on arrays so it runs in the browser and
 // under node for tests.
 
-import { segment as hmmSegment, MODEL as HMM_MODEL } from './hmm.js';
 import { analyzeEmg } from './emg.js';
-import { validateEvents } from './footswitch.js';
 
 const G = 9.80665;
 const RAD = Math.PI / 180;
@@ -42,7 +37,6 @@ export const DEFAULTS = {
   strideTRange: [0.45, 3.0], // s
   stancePctRange: [30, 85], // %
   accelRangeG: 8, // full scale; strides with clipped acceleration get no length
-  segmenter: 'peaks', // 'peaks' (Salarian rules) or 'hmm' (gaitmap's trained model)
   gyroRangeDps: 0, // full scale; 0 = unknown (no clipping check)
   standingAnkleDeg: 0, // ankle angle in quiet standing, measured with a goniometer
 };
@@ -330,16 +324,6 @@ export function analyzeLeg(t, acc, gyr, fs, opts = {}) {
   res.w = w;
   const at = (x) => t[0] + x / fs; // fractional index to time
   res.segmenter = 'peaks';
-  if (o.segmenter === 'hmm') {
-    if (fs >= HMM_MODEL.featureSpaceHz) {
-      hmmEvents(res, gyr, bias, m, w, fs, at, o.msMinDps);
-      res.segmenter = 'hmm';
-    } else
-      res.warnings.push(
-        `The trained stride model needs at least ${HMM_MODEL.featureSpaceHz} samples per second and this stream has ${fs.toFixed(0)}, so the peak rules were used. Raise the Bluetooth module to 115200 baud.`,
-      );
-  }
-  if (res.segmenter === 'peaks') {
   seqs = detectSequences(w, fs, o);
   res.sequences = seqs.map(([a, b]) => [t[a], t[Math.min(b, n - 1)]]);
   if (!seqs.length) {
@@ -376,11 +360,6 @@ export function analyzeLeg(t, acc, gyr, fs, opts = {}) {
     res.ic.push(NaN);
     res.to.push(NaN);
   }
-  }
-  if (res.segmenter === 'hmm' && !res.ms.some(Number.isFinite)) {
-    res.warnings.push('The trained stride model found no strides in this stretch.');
-    return res;
-  }
 
   // 5. Strides: Eqs. 1–3 of the first paper.
   //   stride(i) = HS(i+1) − HS(i); stance(i) = TO(i) − HS(i); swing(i) = HS(i+1) − TO(i)
@@ -404,46 +383,6 @@ export function analyzeLeg(t, acc, gyr, fs, opts = {}) {
   if (clipped)
     res.warnings.push(`The accelerometer hit its ±${o.accelRangeG} g limit in ${clipped} stride${clipped > 1 ? 's' : ''}, so ${clipped > 1 ? 'they have' : 'it has'} no sensor stride length.`);
   return res;
-}
-
-// Stride finding with gaitmap's trained HMM (hmm.js). Its strides run from
-// one pre-swing gyro minimum (about toe-off) to the next, so each one holds
-// exactly one mid-swing peak; IC and TO are then found around that peak with
-// the same rules as the peak method.
-function hmmEvents(res, gyr, bias, m, w, fs, at, minPeak) {
-  const n = w.length;
-  // gaitmap feeds the unfiltered gyro (its own 10 Hz filter is in the features)
-  const raw = new Float64Array(n);
-  for (let i = 0; i < n; i++) raw[i] = m[0] * (gyr[0][i] - bias[0]) + m[1] * (gyr[1][i] - bias[1]) + m[2] * (gyr[2][i] - bias[2]);
-  const seg = hmmSegment(raw, fs);
-  res.hmm = { strides: seg.strides.map(([a, b]) => [at(a), at(Math.min(b, n - 1))]), model: HMM_MODEL.source };
-  let runStart = -1;
-  let prevEnd = -1;
-  const close = () => {
-    if (runStart < 0) return;
-    res.sequences.push([at(runStart), at(Math.min(prevEnd, n - 1))]);
-    res.ms.push(NaN);
-    res.ic.push(NaN);
-    res.to.push(NaN);
-  };
-  for (const [a, b] of seg.strides) {
-    if (a !== prevEnd) {
-      close();
-      runStart = a;
-    }
-    prevEnd = b;
-    const e = Math.min(b, n - 1);
-    let p = a;
-    for (let i = a; i <= e; i++) if (w[i] > w[p]) p = i;
-    const T = b - a;
-    const ok = w[p] > minPeak && p > a && p < e;
-    const ic = ok ? argmin(w, p + 1, Math.min(n, p + Math.round(0.45 * T))) : -1;
-    const to = ok ? argmin(w, Math.max(0, p - Math.round(0.45 * T)), p) : -1;
-    res.ms.push(ok ? at(p) : NaN);
-    res.ic.push(ic > 0 && ic < n - 1 && w[ic] < w[p] ? at(refine(w, ic)) : NaN);
-    res.to.push(to > 0 && w[to] < w[p] ? at(refine(w, to)) : NaN);
-  }
-  close();
 }
 
 function suppress(peaks, w, gap) {
@@ -835,8 +774,7 @@ export function analyzeShankFoot(t, shank, foot, fs, opts = {}) {
 // 'right'|'left'} says which IMU is on the shank (the other is on the foot).
 // layout 'shank': one IMU only, on the shank of one leg; limb.shank says which
 // IMU and limb.side which leg. No ankle angle (that needs the foot sensor).
-export function analyzeSource(src, { t0 = -Infinity, t1 = Infinity, imuMask = 3, sides = { A: 'right', B: 'left' }, layout = 'bilateral', limb = { shank: 'A', side: 'right' }, distanceM = 0, personStrideM = 0, accelRangeG = 8, gyroRangeDps = 0, emg = null, switches = null, opts = {} } = {}) {
-  const addEmg = (o, ...rest) => (addEmgChannels(o, ...rest, switches), addSwitches(o, ...rest, switches));
+export function analyzeSource(src, { t0 = -Infinity, t1 = Infinity, imuMask = 3, sides = { A: 'right', B: 'left' }, layout = 'bilateral', limb = { shank: 'A', side: 'right' }, distanceM = 0, personStrideM = 0, accelRangeG = 8, gyroRangeDps = 0, emg = null, opts = {} } = {}) {
   let i0 = 0;
   while (i0 < src.n && src.t(i0) < t0) i0++;
   let i1 = i0;
@@ -869,7 +807,7 @@ export function analyzeSource(src, { t0 = -Infinity, t1 = Infinity, imuMask = 3,
     if (!(imuMask & (1 << k))) {
       out.warnings.push(`The shank-only layout reads IMU ${'AB'[k]}, and it is not answering.`);
       out.combined = combine({}, distanceM, personStrideM);
-      addEmg(out, src, i0, i1, traw, fs, emg);
+      addEmgChannels(out, src, i0, i1, traw, fs, emg);
       return out;
     }
     const r = channelsOf(k);
@@ -880,7 +818,7 @@ export function analyzeSource(src, { t0 = -Infinity, t1 = Infinity, imuMask = 3,
     leg.side = limb.side || 'right';
     out.legs[leg.side] = leg;
     out.combined = combine(out.legs, distanceM, personStrideM);
-    addEmg(out, src, i0, i1, traw, fs, emg);
+    addEmgChannels(out, src, i0, i1, traw, fs, emg);
     return out;
   }
   if (layout === 'shank-foot') {
@@ -889,7 +827,7 @@ export function analyzeSource(src, { t0 = -Infinity, t1 = Infinity, imuMask = 3,
     if ((imuMask & 3) !== 3) {
       out.warnings.push('The shank + foot layout needs both IMUs, and only one is answering.');
       out.combined = combine({}, distanceM, personStrideM);
-      addEmg(out, src, i0, i1, traw, fs, emg);
+      addEmgChannels(out, src, i0, i1, traw, fs, emg);
       return out;
     }
     const rs = channelsOf(ks);
@@ -900,7 +838,7 @@ export function analyzeSource(src, { t0 = -Infinity, t1 = Infinity, imuMask = 3,
     leg.side = limb.side || 'right';
     out.legs[leg.side] = leg;
     out.combined = combine(out.legs, distanceM, personStrideM);
-    addEmg(out, src, i0, i1, traw, fs, emg);
+    addEmgChannels(out, src, i0, i1, traw, fs, emg);
     return out;
   }
   for (const [k, name] of [[0, 'A'], [1, 'B']]) {
@@ -914,17 +852,15 @@ export function analyzeSource(src, { t0 = -Infinity, t1 = Infinity, imuMask = 3,
     out.legs[side in out.legs ? `${side}-${name}` : side] = leg;
   }
   out.combined = combine(out.legs, distanceM, personStrideM);
-  addEmg(out, src, i0, i1, traw, fs, emg);
+  addEmgChannels(out, src, i0, i1, traw, fs, emg);
   return out;
 }
 
 // EMG of the enabled jacks, timed by the strides of one leg (emg.leg, or the
 // first leg analysed). emg: {mask, adcRefV, signal, muscles: {ch: name}, leg}.
-function addEmgChannels(out, src, i0, i1, traw, fs, emg, switches) {
+function addEmgChannels(out, src, i0, i1, traw, fs, emg) {
   if (!emg || !emg.mask) return;
-  let mask = emg.mask;
-  for (const ch of switchJacks(switches)) mask &= ~(1 << ch); // footswitch jacks are not muscles
-  if (!mask) return;
+  const mask = emg.mask;
   const chans = [];
   const ids = [];
   for (let ch = 0; ch < 6; ch++)
@@ -947,34 +883,6 @@ function addEmgChannels(out, src, i0, i1, traw, fs, emg, switches) {
   );
   out.emg.leg = legName || '';
   if (!out.t) out.t = r.t;
-}
-
-const switchJacks = (sw) => (sw ? [sw.heel, sw.toe].filter((ch) => Number.isInteger(ch) && ch >= 0 && ch < 6) : []);
-
-// Footswitches on spare jacks (footswitch.js) against the IMU events of one
-// leg. switches: {heel: jack or -1, toe: jack or -1, leg, invert}.
-function addSwitches(out, src, i0, i1, traw, fs, emg, switches) {
-  const jacks = switchJacks(switches);
-  if (!jacks.length) return;
-  const names = Object.keys(out.legs);
-  const legName = switches.leg && out.legs[switches.leg] ? switches.leg : names[0];
-  const mask = emg ? emg.mask : 0;
-  const closed = jacks.filter((ch) => !(mask & (1 << ch)));
-  if (closed.length || (jacks.length === 2 && jacks[0] === jacks[1])) {
-    const why = closed.length ? `Jack ${closed.map((ch) => `A${ch}`).join(' and ')} is not enabled, so the footswitch on it was not recorded. Tick it under EMG jacks.` : 'The heel and forefoot switches are set to the same jack.';
-    out.footswitch = { ok: false, leg: legName || '', warnings: [why], rows: [], stances: [], switches: {}, contact: {} };
-    return;
-  }
-  const chans = jacks.map((ch) => {
-    const x = new Float64Array(i1 - i0);
-    for (let i = i0; i < i1; i++) x[i - i0] = src.v(ch, i);
-    return x;
-  });
-  const r = resample(traw, chans, fs);
-  const pick = (ch) => (Number.isInteger(ch) && ch >= 0 && ch < 6 ? r.channels[jacks.indexOf(ch)] : null);
-  out.footswitch = validateEvents(r.t, pick(switches.heel), pick(switches.toe), legName ? out.legs[legName].strides : [], { invert: !!switches.invert });
-  out.footswitch.leg = legName || '';
-  out.footswitch.jacks = { heel: switches.heel, toe: switches.toe };
 }
 
 function legSummary(leg) {
